@@ -15,10 +15,7 @@ def decode_bencode(bencoded_value):
             raise ValueError("Invalid encoded value")
         return bencoded_value[first_colon_index+1:]
     elif chr(bencoded_value[0]) == "i":
-        num = bencoded_value[1:-1]
-        if not num.isdigit():
-            raise ValueError("Invalid encoded value")
-        return int(num) 
+        return int(bencoded_value[1:-1])
     else:
         raise NotImplementedError("Only strings are supported at the moment")
 
