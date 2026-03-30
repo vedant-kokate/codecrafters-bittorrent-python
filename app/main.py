@@ -14,6 +14,11 @@ def decode_bencode(bencoded_value):
         if first_colon_index == -1:
             raise ValueError("Invalid encoded value")
         return bencoded_value[first_colon_index+1:]
+    elif chr(bencoded_value[0]) == "i":
+        num = bencoded_value[1:-1]
+        if not num.isdigit():
+            raise ValueError("Invalid encoded value")
+        return int(num) 
     else:
         raise NotImplementedError("Only strings are supported at the moment")
 
@@ -26,7 +31,6 @@ def main():
 
     if command == "decode":
         bencoded_value = sys.argv[2].encode()
-
         # json.dumps() can't handle bytes, but bencoded "strings" need to be
         # bytestrings since they might contain non utf-8 characters.
         #

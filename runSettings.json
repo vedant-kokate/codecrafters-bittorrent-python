@@ -1,0 +1,18 @@
+{
+  ".py": {
+    "runCommand": [
+      "python",
+      "${file}"
+    ],
+    "debugCommand": [
+      "python",
+      "-m",
+      "debugpy",
+      "--listen",
+      "localhost:${debugPort}",
+      "--wait-for-client",
+      "${file}"
+    ],
+    "debugAttachConfig": "Python: Attach"
+  }
+}
