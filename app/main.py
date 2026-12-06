@@ -134,7 +134,8 @@ def perform_handshake(connection, info_hash, peer_id, supports_extensions=False)
         raise ValueError("Invalid peer handshake")
     if response[28:48] != info_hash:
         raise ValueError("Peer handshake info hash does not match the torrent")
-    return response[48:68]
+    supports_extensions = bool(int.from_bytes(response[20:28], "big") & (1 << 20))
+    return response[48:68], supports_extensions
 
 
 def download_pieces_from_peer(torrent, peer, peer_id, piece_indices):
@@ -264,7 +265,7 @@ def main():
         host, port = sys.argv[3].rsplit(":", 1)
         peer_id = os.urandom(20)
         with socket.create_connection((host, int(port)), timeout=30) as peer_socket:
-            remote_peer_id = perform_handshake(peer_socket, info_hash, peer_id)
+            remote_peer_id, _ = perform_handshake(peer_socket, info_hash, peer_id)
         print(f"Peer ID: {remote_peer_id.hex()}")
     elif command == "download_piece":
         if sys.argv[2] != "-o":
@@ -312,9 +313,19 @@ def main():
         host = ".".join(str(byte) for byte in peers[:4])
         port = int.from_bytes(peers[4:6], "big")
         with socket.create_connection((host, port), timeout=30) as peer_socket:
-            remote_peer_id = perform_handshake(
+            remote_peer_id, peer_supports_extensions = perform_handshake(
                 peer_socket, info_hash, peer_id, supports_extensions=True
             )
+            while True:
+                message_id, _ = read_peer_message(peer_socket)
+                if message_id == 5:
+                    break
+            if peer_supports_extensions:
+                payload = b"\x00" + encode_bencode({"m": {"ut_metadata": 1}})
+                extension_message = (
+                    (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
+                )
+                peer_socket.sendall(extension_message)
         print(f"Peer ID: {remote_peer_id.hex()}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
