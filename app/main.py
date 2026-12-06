@@ -1,6 +1,8 @@
 import json
 import hashlib
+import os
 import requests
+import socket
 import sys
 
 # import bencodepy - available if you need it!
@@ -124,6 +126,25 @@ def main():
             ip = ".".join(str(byte) for byte in peer[:4])
             port = int.from_bytes(peer[4:], "big")
             print(f"{ip}:{port}")
+    elif command == "handshake":
+        with open(sys.argv[2], "rb") as torrent_file:
+            torrent = decode_bencode(torrent_file.read())
+        info_hash = hashlib.sha1(encode_bencode(torrent["info"])).digest()
+        host, port = sys.argv[3].rsplit(":", 1)
+        handshake = b"\x13BitTorrent protocol" + b"\x00" * 8 + info_hash + os.urandom(20)
+        with socket.create_connection((host, int(port)), timeout=30) as peer_socket:
+            peer_socket.sendall(handshake)
+            response = bytearray()
+            while len(response) < 68:
+                chunk = peer_socket.recv(68 - len(response))
+                if not chunk:
+                    raise ConnectionError("Peer closed before completing the handshake")
+                response.extend(chunk)
+        if response[0] != 19 or response[1:20] != b"BitTorrent protocol":
+            raise ValueError("Invalid peer handshake")
+        if response[28:48] != info_hash:
+            raise ValueError("Peer handshake info hash does not match the torrent")
+        print(f"Peer ID: {response[48:68].hex()}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
