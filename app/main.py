@@ -9,15 +9,32 @@ import sys
 # - decode_bencode(b"5:hello") -> b"hello"
 # - decode_bencode(b"10:hello12345") -> b"hello12345"
 def decode_bencode(bencoded_value):
-    if chr(bencoded_value[0]).isdigit():
-        first_colon_index = bencoded_value.find(b":")
-        if first_colon_index == -1:
-            raise ValueError("Invalid encoded value")
-        return bencoded_value[first_colon_index+1:]
-    elif chr(bencoded_value[0]) == "i":
-        return int(bencoded_value[1:-1])
-    else:
-        raise NotImplementedError("Only strings are supported at the moment")
+    def decode_at(position):
+        if chr(bencoded_value[position]).isdigit():
+            colon_index = bencoded_value.find(b":", position)
+            if colon_index == -1:
+                raise ValueError("Invalid encoded value")
+            length = int(bencoded_value[position:colon_index])
+            start = colon_index + 1
+            end = start + length
+            return bencoded_value[start:end], end
+        if bencoded_value[position:position + 1] == b"i":
+            end = bencoded_value.find(b"e", position)
+            if end == -1:
+                raise ValueError("Invalid encoded value")
+            return int(bencoded_value[position + 1:end]), end + 1
+        if bencoded_value[position:position + 1] == b"l":
+            values = []
+            position += 1
+            while position < len(bencoded_value) and bencoded_value[position:position + 1] != b"e":
+                value, position = decode_at(position)
+                values.append(value)
+            if position >= len(bencoded_value):
+                raise ValueError("Invalid encoded value")
+            return values, position + 1
+        raise ValueError("Invalid encoded value")
+
+    return decode_at(0)[0]
 
 
 def main():
