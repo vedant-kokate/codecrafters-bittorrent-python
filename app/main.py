@@ -411,6 +411,23 @@ def main():
         with open(output_path, "wb") as piece_file:
             piece_file.write(piece)
         print(f"Piece {piece_index} downloaded to {output_path}")
+    elif command == "magnet_download":
+        if sys.argv[2] != "-o":
+            raise ValueError("Expected -o <output_path>")
+        output_path = sys.argv[3]
+        info_hash, tracker_url = parse_magnet_link(sys.argv[4])
+        if tracker_url is None:
+            raise ValueError("Magnet link is missing a tracker URL")
+        peer_id = os.urandom(20)
+        _, _, metadata, peer = perform_magnet_peer_exchange(
+            info_hash, tracker_url, peer_id, request_metadata=True
+        )
+        torrent = {"info": decode_bencode(metadata)}
+        piece_count = len(torrent["info"]["pieces"]) // 20
+        pieces = download_pieces_from_peer(torrent, peer, peer_id, range(piece_count))
+        with open(output_path, "wb") as output_file:
+            output_file.write(b"".join(pieces[index] for index in range(piece_count)))
+        print(f"Downloaded {output_path}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
