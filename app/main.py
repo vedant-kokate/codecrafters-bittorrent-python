@@ -119,16 +119,24 @@ def perform_handshake(connection, info_hash, peer_id):
     return response[48:68]
 
 
-def download_piece_from_peer(torrent, peer, peer_id, piece_index):
+def download_pieces_from_peer(torrent, peer, peer_id, piece_indices):
     info = torrent["info"]
     piece_length = info["piece length"]
     piece_hashes = info["pieces"]
     piece_count = len(piece_hashes) // 20
-    if piece_index < 0 or piece_index >= piece_count:
-        raise ValueError("Piece index is out of range")
+    piece_indices = list(piece_indices)
+    piece_sizes = {}
+    expected_hashes = {}
+    block_requests = []
+    for piece_index in piece_indices:
+        if piece_index < 0 or piece_index >= piece_count:
+            raise ValueError("Piece index is out of range")
+        piece_size = min(piece_length, info["length"] - piece_index * piece_length)
+        piece_sizes[piece_index] = piece_size
+        expected_hashes[piece_index] = piece_hashes[piece_index * 20:(piece_index + 1) * 20]
+        for begin in range(0, piece_size, 16 * 1024):
+            block_requests.append((piece_index, begin, min(16 * 1024, piece_size - begin)))
 
-    piece_size = min(piece_length, info["length"] - piece_index * piece_length)
-    expected_hash = piece_hashes[piece_index * 20:(piece_index + 1) * 20]
     info_hash = hashlib.sha1(encode_bencode(info)).digest()
     host = ".".join(str(byte) for byte in peer[:4])
     port = int.from_bytes(peer[4:6], "big")
@@ -146,33 +154,48 @@ def download_piece_from_peer(torrent, peer, peer_id, piece_index):
             if message_id == 1:
                 break
 
-        blocks = []
-        for begin in range(0, piece_size, 16 * 1024):
-            block_length = min(16 * 1024, piece_size - begin)
-            request = (
-                b"\x00\x00\x00\x0d\x06"
-                + piece_index.to_bytes(4, "big")
-                + begin.to_bytes(4, "big")
-                + block_length.to_bytes(4, "big")
-            )
-            connection.sendall(request)
-            while True:
+        blocks = {piece_index: {} for piece_index in piece_indices}
+        for offset in range(0, len(block_requests), 5):
+            batch = block_requests[offset:offset + 5]
+            pending = {}
+            requests = []
+            for piece_index, begin, block_length in batch:
+                pending[(piece_index, begin)] = block_length
+                requests.append(
+                    b"\x00\x00\x00\x0d\x06"
+                    + piece_index.to_bytes(4, "big")
+                    + begin.to_bytes(4, "big")
+                    + block_length.to_bytes(4, "big")
+                )
+            connection.sendall(b"".join(requests))
+            while pending:
                 message_id, payload = read_peer_message(connection)
                 if message_id != 7 or len(payload) < 8:
                     continue
                 received_index = int.from_bytes(payload[:4], "big")
                 received_begin = int.from_bytes(payload[4:8], "big")
                 block = payload[8:]
-                if received_index == piece_index and received_begin == begin:
-                    if len(block) != block_length:
-                        raise ValueError("Peer returned a block with an invalid length")
-                    blocks.append(block)
-                    break
+                key = (received_index, received_begin)
+                if key not in pending:
+                    continue
+                if len(block) != pending.pop(key):
+                    raise ValueError("Peer returned a block with an invalid length")
+                blocks[received_index][received_begin] = block
 
-    piece = b"".join(blocks)
-    if hashlib.sha1(piece).digest() != expected_hash:
-        raise ValueError("Downloaded piece failed SHA-1 verification")
-    return piece
+    pieces = {}
+    for piece_index in piece_indices:
+        piece = b"".join(
+            blocks[piece_index][begin]
+            for begin in range(0, piece_sizes[piece_index], 16 * 1024)
+        )
+        if hashlib.sha1(piece).digest() != expected_hashes[piece_index]:
+            raise ValueError("Downloaded piece failed SHA-1 verification")
+        pieces[piece_index] = piece
+    return pieces
+
+
+def download_piece_from_peer(torrent, peer, peer_id, piece_index):
+    return download_pieces_from_peer(torrent, peer, peer_id, [piece_index])[piece_index]
 
 
 def main():
@@ -251,12 +274,9 @@ def main():
         if not peers:
             raise ValueError("Tracker returned no peers")
         piece_count = len(torrent["info"]["pieces"]) // 20
-        pieces = [
-            download_piece_from_peer(torrent, peers[:6], peer_id, piece_index)
-            for piece_index in range(piece_count)
-        ]
+        pieces = download_pieces_from_peer(torrent, peers[:6], peer_id, range(piece_count))
         with open(output_path, "wb") as output_file:
-            output_file.write(b"".join(pieces))
+            output_file.write(b"".join(pieces[index] for index in range(piece_count)))
         print(f"Downloaded {output_path}")
     elif command == "magnet_parse":
         query = parse_qs(urlparse(sys.argv[2]).query)
