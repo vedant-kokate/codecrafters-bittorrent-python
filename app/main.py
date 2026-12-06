@@ -201,7 +201,7 @@ def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metada
         elif request_metadata:
             raise ValueError("Peer does not support extensions")
 
-    return remote_peer_id, metadata_extension_id, metadata
+    return remote_peer_id, metadata_extension_id, metadata, peers[:6]
 
 
 def download_pieces_from_peer(torrent, peer, peer_id, piece_indices):
@@ -373,7 +373,7 @@ def main():
         if tracker_url is None:
             raise ValueError("Magnet link is missing a tracker URL")
         peer_id = os.urandom(20)
-        remote_peer_id, metadata_extension_id, _ = perform_magnet_peer_exchange(
+        remote_peer_id, metadata_extension_id, _, _ = perform_magnet_peer_exchange(
             info_hash, tracker_url, peer_id
         )
         print(f"Peer ID: {remote_peer_id.hex()}")
@@ -383,7 +383,7 @@ def main():
         info_hash, tracker_url = parse_magnet_link(sys.argv[2])
         if tracker_url is None:
             raise ValueError("Magnet link is missing a tracker URL")
-        _, _, metadata = perform_magnet_peer_exchange(
+        _, _, metadata, _ = perform_magnet_peer_exchange(
             info_hash, tracker_url, os.urandom(20), request_metadata=True
         )
         info = decode_bencode(metadata)
@@ -394,6 +394,23 @@ def main():
         print("Piece Hashes:")
         for offset in range(0, len(info["pieces"]), 20):
             print(info["pieces"][offset:offset + 20].hex())
+    elif command == "magnet_download_piece":
+        if sys.argv[2] != "-o":
+            raise ValueError("Expected -o <output_path>")
+        output_path = sys.argv[3]
+        info_hash, tracker_url = parse_magnet_link(sys.argv[4])
+        if tracker_url is None:
+            raise ValueError("Magnet link is missing a tracker URL")
+        piece_index = int(sys.argv[5])
+        peer_id = os.urandom(20)
+        _, _, metadata, peer = perform_magnet_peer_exchange(
+            info_hash, tracker_url, peer_id, request_metadata=True
+        )
+        torrent = {"info": decode_bencode(metadata)}
+        piece = download_piece_from_peer(torrent, peer, peer_id, piece_index)
+        with open(output_path, "wb") as piece_file:
+            piece_file.write(piece)
+        print(f"Piece {piece_index} downloaded to {output_path}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
