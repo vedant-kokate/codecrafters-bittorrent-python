@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 #
 # - decode_bencode(b"5:hello") -> b"hello"
 # - decode_bencode(b"10:hello12345") -> b"hello12345"
-def decode_bencode(bencoded_value):
+def decode_bencode_with_offset(bencoded_value):
     def decode_at(position):
         if chr(bencoded_value[position]).isdigit():
             colon_index = bencoded_value.find(b":", position)
@@ -51,7 +51,11 @@ def decode_bencode(bencoded_value):
             return values, position + 1
         raise ValueError("Invalid encoded value")
 
-    return decode_at(0)[0]
+    return decode_at(0)
+
+
+def decode_bencode(bencoded_value):
+    return decode_bencode_with_offset(bencoded_value)[0]
 
 
 def encode_bencode(value):
@@ -145,6 +149,7 @@ def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metada
     host = ".".join(str(byte) for byte in peers[:4])
     port = int.from_bytes(peers[4:6], "big")
     metadata_extension_id = None
+    metadata = None
 
     with socket.create_connection((host, port), timeout=30) as peer_socket:
         remote_peer_id, peer_supports_extensions = perform_handshake(
@@ -175,10 +180,25 @@ def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metada
                 peer_socket.sendall(
                     (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
                 )
+                while True:
+                    message_id, payload = read_peer_message(peer_socket)
+                    if message_id != 20 or payload[:1] != bytes([metadata_extension_id]):
+                        continue
+                    header, header_length = decode_bencode_with_offset(payload[1:])
+                    if header["msg_type"] == 2:
+                        raise ValueError("Peer rejected the metadata request")
+                    if header["msg_type"] != 1 or header["piece"] != 0:
+                        continue
+                    metadata = payload[1 + header_length:]
+                    if len(metadata) != header["total_size"]:
+                        raise ValueError("Peer returned metadata with an invalid size")
+                    if hashlib.sha1(metadata).digest() != info_hash:
+                        raise ValueError("Metadata info hash does not match the magnet link")
+                    break
         elif request_metadata:
             raise ValueError("Peer does not support extensions")
 
-    return remote_peer_id, metadata_extension_id
+    return remote_peer_id, metadata_extension_id, metadata
 
 
 def download_pieces_from_peer(torrent, peer, peer_id, piece_indices):
@@ -350,7 +370,7 @@ def main():
         if tracker_url is None:
             raise ValueError("Magnet link is missing a tracker URL")
         peer_id = os.urandom(20)
-        remote_peer_id, metadata_extension_id = perform_magnet_peer_exchange(
+        remote_peer_id, metadata_extension_id, _ = perform_magnet_peer_exchange(
             info_hash, tracker_url, peer_id
         )
         print(f"Peer ID: {remote_peer_id.hex()}")
@@ -360,9 +380,17 @@ def main():
         info_hash, tracker_url = parse_magnet_link(sys.argv[2])
         if tracker_url is None:
             raise ValueError("Magnet link is missing a tracker URL")
-        perform_magnet_peer_exchange(
+        _, _, metadata = perform_magnet_peer_exchange(
             info_hash, tracker_url, os.urandom(20), request_metadata=True
         )
+        info = decode_bencode(metadata)
+        print(f"Tracker URL: {tracker_url}")
+        print(f"Length: {info['length']}")
+        print(f"Info Hash: {info_hash.hex()}")
+        print(f"Piece Length: {info['piece length']}")
+        print("Piece Hashes:")
+        for offset in range(0, len(info["pieces"]), 20):
+            print(info["pieces"][offset:offset + 20].hex())
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
