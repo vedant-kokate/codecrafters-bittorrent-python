@@ -32,6 +32,18 @@ def decode_bencode(bencoded_value):
             if position >= len(bencoded_value):
                 raise ValueError("Invalid encoded value")
             return values, position + 1
+        if bencoded_value[position:position + 1] == b"d":
+            values = {}
+            position += 1
+            while position < len(bencoded_value) and bencoded_value[position:position + 1] != b"e":
+                key, position = decode_at(position)
+                if not isinstance(key, bytes):
+                    raise ValueError("Dictionary keys must be strings")
+                value, position = decode_at(position)
+                values[key.decode()] = value
+            if position >= len(bencoded_value):
+                raise ValueError("Invalid encoded value")
+            return values, position + 1
         raise ValueError("Invalid encoded value")
 
     return decode_at(0)[0]
