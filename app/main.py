@@ -69,6 +69,11 @@ def main():
 
         # TODO: Uncomment the code below to pass the first stage
         print(json.dumps(decode_bencode(bencoded_value), default=bytes_to_str))
+    elif command == "info":
+        with open(sys.argv[2], "rb") as torrent_file:
+            torrent = decode_bencode(torrent_file.read())
+        print(f"Tracker URL: {torrent['announce'].decode()}")
+        print(f"Length: {torrent['info']['length']}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
