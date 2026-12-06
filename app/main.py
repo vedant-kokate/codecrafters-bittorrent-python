@@ -93,6 +93,11 @@ def main():
         print(f"Length: {torrent['info']['length']}")
         info_hash = hashlib.sha1(encode_bencode(torrent["info"])).hexdigest()
         print(f"Info Hash: {info_hash}")
+        print(f"Piece Length: {torrent['info']['piece length']}")
+        print("Piece Hashes:")
+        pieces = torrent["info"]["pieces"]
+        for offset in range(0, len(pieces), 20):
+            print(pieces[offset:offset + 20].hex())
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
