@@ -88,18 +88,16 @@ def read_peer_message(connection):
     return message[0], message[1:]
 
 
-def request_tracker_peers(torrent, peer_id):
-    info = torrent["info"]
-    info_hash = hashlib.sha1(encode_bencode(info)).digest()
+def request_peers(tracker_url, info_hash, peer_id, left):
     response = requests.get(
-        torrent["announce"].decode(),
+        tracker_url,
         params={
             "info_hash": info_hash,
             "peer_id": peer_id,
             "port": 6881,
             "uploaded": 0,
             "downloaded": 0,
-            "left": info["length"],
+            "left": left,
             "compact": 1,
         },
         timeout=30,
@@ -108,8 +106,28 @@ def request_tracker_peers(torrent, peer_id):
     return decode_bencode(response.content)["peers"]
 
 
-def perform_handshake(connection, info_hash, peer_id):
-    handshake = b"\x13BitTorrent protocol" + b"\x00" * 8 + info_hash + peer_id
+def request_tracker_peers(torrent, peer_id):
+    info = torrent["info"]
+    info_hash = hashlib.sha1(encode_bencode(info)).digest()
+    return request_peers(torrent["announce"].decode(), info_hash, peer_id, info["length"])
+
+
+def parse_magnet_link(magnet_link):
+    query = parse_qs(urlparse(magnet_link).query)
+    xt = query.get("xt", [""])[0]
+    prefix = "urn:btih:"
+    if not xt.startswith(prefix):
+        raise ValueError("Magnet link is missing a v1 info hash")
+    info_hash = bytes.fromhex(xt[len(prefix):])
+    if len(info_hash) != 20:
+        raise ValueError("The v1 info hash must be 20 bytes")
+    trackers = query.get("tr", [])
+    return info_hash, trackers[0] if trackers else None
+
+
+def perform_handshake(connection, info_hash, peer_id, supports_extensions=False):
+    reserved = (1 << 20).to_bytes(8, "big") if supports_extensions else b"\x00" * 8
+    handshake = b"\x13BitTorrent protocol" + reserved + info_hash + peer_id
     connection.sendall(handshake)
     response = recv_exact(connection, 68)
     if response[0] != 19 or response[1:20] != b"BitTorrent protocol":
@@ -279,18 +297,25 @@ def main():
             output_file.write(b"".join(pieces[index] for index in range(piece_count)))
         print(f"Downloaded {output_path}")
     elif command == "magnet_parse":
-        query = parse_qs(urlparse(sys.argv[2]).query)
-        xt = query.get("xt", [""])[0]
-        prefix = "urn:btih:"
-        if not xt.startswith(prefix):
-            raise ValueError("Magnet link is missing a v1 info hash")
-        info_hash = bytes.fromhex(xt[len(prefix):])
-        if len(info_hash) != 20:
-            raise ValueError("The v1 info hash must be 20 bytes")
-        trackers = query.get("tr", [])
-        if trackers:
-            print(f"Tracker URL: {trackers[0]}")
+        info_hash, tracker_url = parse_magnet_link(sys.argv[2])
+        if tracker_url:
+            print(f"Tracker URL: {tracker_url}")
         print(f"Info Hash: {info_hash.hex()}")
+    elif command == "magnet_handshake":
+        info_hash, tracker_url = parse_magnet_link(sys.argv[2])
+        if tracker_url is None:
+            raise ValueError("Magnet link is missing a tracker URL")
+        peer_id = os.urandom(20)
+        peers = request_peers(tracker_url, info_hash, peer_id, 0)
+        if not peers:
+            raise ValueError("Tracker returned no peers")
+        host = ".".join(str(byte) for byte in peers[:4])
+        port = int.from_bytes(peers[4:6], "big")
+        with socket.create_connection((host, port), timeout=30) as peer_socket:
+            remote_peer_id = perform_handshake(
+                peer_socket, info_hash, peer_id, supports_extensions=True
+            )
+        print(f"Peer ID: {remote_peer_id.hex()}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
