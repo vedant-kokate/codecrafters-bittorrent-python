@@ -306,7 +306,7 @@ def main():
         if tracker_url is None:
             raise ValueError("Magnet link is missing a tracker URL")
         peer_id = os.urandom(20)
-        peers = request_peers(tracker_url, info_hash, peer_id, 0)
+        peers = request_peers(tracker_url, info_hash, peer_id, 1)
         if not peers:
             raise ValueError("Tracker returned no peers")
         host = ".".join(str(byte) for byte in peers[:4])
