@@ -138,6 +138,49 @@ def perform_handshake(connection, info_hash, peer_id, supports_extensions=False)
     return response[48:68], supports_extensions
 
 
+def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metadata=False):
+    peers = request_peers(tracker_url, info_hash, peer_id, 1)
+    if not peers:
+        raise ValueError("Tracker returned no peers")
+    host = ".".join(str(byte) for byte in peers[:4])
+    port = int.from_bytes(peers[4:6], "big")
+    metadata_extension_id = None
+
+    with socket.create_connection((host, port), timeout=30) as peer_socket:
+        remote_peer_id, peer_supports_extensions = perform_handshake(
+            peer_socket, info_hash, peer_id, supports_extensions=True
+        )
+        while True:
+            message_id, _ = read_peer_message(peer_socket)
+            if message_id == 5:
+                break
+
+        if peer_supports_extensions:
+            payload = b"\x00" + encode_bencode({"m": {"ut_metadata": 1}})
+            extension_message = (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
+            peer_socket.sendall(extension_message)
+            while True:
+                message_id, payload = read_peer_message(peer_socket)
+                if message_id == 20 and payload[:1] == b"\x00":
+                    extension_handshake = decode_bencode(payload[1:])
+                    metadata_extension_id = extension_handshake["m"]["ut_metadata"]
+                    break
+
+            if request_metadata:
+                if metadata_extension_id is None:
+                    raise ValueError("Peer did not advertise ut_metadata")
+                payload = bytes([metadata_extension_id]) + encode_bencode(
+                    {"msg_type": 0, "piece": 0}
+                )
+                peer_socket.sendall(
+                    (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
+                )
+        elif request_metadata:
+            raise ValueError("Peer does not support extensions")
+
+    return remote_peer_id, metadata_extension_id
+
+
 def download_pieces_from_peer(torrent, peer, peer_id, piece_indices):
     info = torrent["info"]
     piece_length = info["piece length"]
@@ -307,35 +350,19 @@ def main():
         if tracker_url is None:
             raise ValueError("Magnet link is missing a tracker URL")
         peer_id = os.urandom(20)
-        peers = request_peers(tracker_url, info_hash, peer_id, 1)
-        if not peers:
-            raise ValueError("Tracker returned no peers")
-        host = ".".join(str(byte) for byte in peers[:4])
-        port = int.from_bytes(peers[4:6], "big")
-        metadata_extension_id = None
-        with socket.create_connection((host, port), timeout=30) as peer_socket:
-            remote_peer_id, peer_supports_extensions = perform_handshake(
-                peer_socket, info_hash, peer_id, supports_extensions=True
-            )
-            while True:
-                message_id, _ = read_peer_message(peer_socket)
-                if message_id == 5:
-                    break
-            if peer_supports_extensions:
-                payload = b"\x00" + encode_bencode({"m": {"ut_metadata": 1}})
-                extension_message = (
-                    (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
-                )
-                peer_socket.sendall(extension_message)
-                while True:
-                    message_id, payload = read_peer_message(peer_socket)
-                    if message_id == 20 and payload[:1] == b"\x00":
-                        extension_handshake = decode_bencode(payload[1:])
-                        metadata_extension_id = extension_handshake["m"]["ut_metadata"]
-                        break
+        remote_peer_id, metadata_extension_id = perform_magnet_peer_exchange(
+            info_hash, tracker_url, peer_id
+        )
         print(f"Peer ID: {remote_peer_id.hex()}")
         if metadata_extension_id is not None:
             print(f"Peer Metadata Extension ID: {metadata_extension_id}")
+    elif command == "magnet_info":
+        info_hash, tracker_url = parse_magnet_link(sys.argv[2])
+        if tracker_url is None:
+            raise ValueError("Magnet link is missing a tracker URL")
+        perform_magnet_peer_exchange(
+            info_hash, tracker_url, os.urandom(20), request_metadata=True
+        )
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
