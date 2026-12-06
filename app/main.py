@@ -1,4 +1,5 @@
 import json
+import hashlib
 import sys
 
 # import bencodepy - available if you need it!
@@ -49,6 +50,22 @@ def decode_bencode(bencoded_value):
     return decode_at(0)[0]
 
 
+def encode_bencode(value):
+    if isinstance(value, bytes):
+        return str(len(value)).encode() + b":" + value
+    if isinstance(value, int):
+        return b"i" + str(value).encode() + b"e"
+    if isinstance(value, list):
+        return b"l" + b"".join(encode_bencode(item) for item in value) + b"e"
+    if isinstance(value, dict):
+        items = sorted(value.items(), key=lambda item: item[0].encode())
+        return b"d" + b"".join(
+            encode_bencode(key.encode()) + encode_bencode(item)
+            for key, item in items
+        ) + b"e"
+    raise TypeError(f"Unsupported bencode value: {type(value)}")
+
+
 def main():
     command = sys.argv[1]
 
@@ -74,6 +91,8 @@ def main():
             torrent = decode_bencode(torrent_file.read())
         print(f"Tracker URL: {torrent['announce'].decode()}")
         print(f"Length: {torrent['info']['length']}")
+        info_hash = hashlib.sha1(encode_bencode(torrent["info"])).hexdigest()
+        print(f"Info Hash: {info_hash}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
