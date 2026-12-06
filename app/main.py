@@ -239,6 +239,24 @@ def main():
         with open(output_path, "wb") as piece_file:
             piece_file.write(piece)
         print(f"Piece {piece_index} downloaded to {output_path}")
+    elif command == "download":
+        if sys.argv[2] != "-o":
+            raise ValueError("Expected -o <output_path>")
+        output_path = sys.argv[3]
+        with open(sys.argv[4], "rb") as torrent_file:
+            torrent = decode_bencode(torrent_file.read())
+        peer_id = os.urandom(20)
+        peers = request_tracker_peers(torrent, peer_id)
+        if not peers:
+            raise ValueError("Tracker returned no peers")
+        piece_count = len(torrent["info"]["pieces"]) // 20
+        pieces = [
+            download_piece_from_peer(torrent, peers[:6], peer_id, piece_index)
+            for piece_index in range(piece_count)
+        ]
+        with open(output_path, "wb") as output_file:
+            output_file.write(b"".join(pieces))
+        print(f"Downloaded {output_path}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
