@@ -4,6 +4,7 @@ import os
 import requests
 import socket
 import sys
+from urllib.parse import parse_qs, urlparse
 
 # import bencodepy - available if you need it!
 # import requests - available if you need it!
@@ -257,6 +258,19 @@ def main():
         with open(output_path, "wb") as output_file:
             output_file.write(b"".join(pieces))
         print(f"Downloaded {output_path}")
+    elif command == "magnet_parse":
+        query = parse_qs(urlparse(sys.argv[2]).query)
+        xt = query.get("xt", [""])[0]
+        prefix = "urn:btih:"
+        if not xt.startswith(prefix):
+            raise ValueError("Magnet link is missing a v1 info hash")
+        info_hash = bytes.fromhex(xt[len(prefix):])
+        if len(info_hash) != 20:
+            raise ValueError("The v1 info hash must be 20 bytes")
+        trackers = query.get("tr", [])
+        if trackers:
+            print(f"Tracker URL: {trackers[0]}")
+        print(f"Info Hash: {info_hash.hex()}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
