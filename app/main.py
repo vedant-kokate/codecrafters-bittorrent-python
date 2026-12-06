@@ -150,6 +150,7 @@ def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metada
     port = int.from_bytes(peers[4:6], "big")
     metadata_extension_id = None
     metadata = None
+    local_metadata_extension_id = 1
 
     with socket.create_connection((host, port), timeout=30) as peer_socket:
         remote_peer_id, peer_supports_extensions = perform_handshake(
@@ -161,7 +162,9 @@ def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metada
                 break
 
         if peer_supports_extensions:
-            payload = b"\x00" + encode_bencode({"m": {"ut_metadata": 1}})
+            payload = b"\x00" + encode_bencode(
+                {"m": {"ut_metadata": local_metadata_extension_id}}
+            )
             extension_message = (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
             peer_socket.sendall(extension_message)
             while True:
@@ -182,7 +185,7 @@ def perform_magnet_peer_exchange(info_hash, tracker_url, peer_id, request_metada
                 )
                 while True:
                     message_id, payload = read_peer_message(peer_socket)
-                    if message_id != 20 or payload[:1] != bytes([metadata_extension_id]):
+                    if message_id != 20 or payload[:1] != bytes([local_metadata_extension_id]):
                         continue
                     header, header_length = decode_bencode_with_offset(payload[1:])
                     if header["msg_type"] == 2:
