@@ -312,6 +312,7 @@ def main():
             raise ValueError("Tracker returned no peers")
         host = ".".join(str(byte) for byte in peers[:4])
         port = int.from_bytes(peers[4:6], "big")
+        metadata_extension_id = None
         with socket.create_connection((host, port), timeout=30) as peer_socket:
             remote_peer_id, peer_supports_extensions = perform_handshake(
                 peer_socket, info_hash, peer_id, supports_extensions=True
@@ -326,7 +327,15 @@ def main():
                     (len(payload) + 1).to_bytes(4, "big") + b"\x14" + payload
                 )
                 peer_socket.sendall(extension_message)
+                while True:
+                    message_id, payload = read_peer_message(peer_socket)
+                    if message_id == 20 and payload[:1] == b"\x00":
+                        extension_handshake = decode_bencode(payload[1:])
+                        metadata_extension_id = extension_handshake["m"]["ut_metadata"]
+                        break
         print(f"Peer ID: {remote_peer_id.hex()}")
+        if metadata_extension_id is not None:
+            print(f"Peer Metadata Extension ID: {metadata_extension_id}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
