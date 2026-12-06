@@ -1,5 +1,6 @@
 import json
 import hashlib
+import requests
 import sys
 
 # import bencodepy - available if you need it!
@@ -98,6 +99,31 @@ def main():
         pieces = torrent["info"]["pieces"]
         for offset in range(0, len(pieces), 20):
             print(pieces[offset:offset + 20].hex())
+    elif command == "peers":
+        with open(sys.argv[2], "rb") as torrent_file:
+            torrent = decode_bencode(torrent_file.read())
+        info = torrent["info"]
+        info_hash = hashlib.sha1(encode_bencode(info)).digest()
+        response = requests.get(
+            torrent["announce"].decode(),
+            params={
+                "info_hash": info_hash,
+                "peer_id": b"-PC0001-123456789012",
+                "port": 6881,
+                "uploaded": 0,
+                "downloaded": 0,
+                "left": info["length"],
+                "compact": 1,
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        peers = decode_bencode(response.content)["peers"]
+        for offset in range(0, len(peers), 6):
+            peer = peers[offset:offset + 6]
+            ip = ".".join(str(byte) for byte in peer[:4])
+            port = int.from_bytes(peer[4:], "big")
+            print(f"{ip}:{port}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
