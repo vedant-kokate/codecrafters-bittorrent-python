@@ -69,6 +69,111 @@ def encode_bencode(value):
     raise TypeError(f"Unsupported bencode value: {type(value)}")
 
 
+def recv_exact(connection, length):
+    data = bytearray()
+    while len(data) < length:
+        chunk = connection.recv(length - len(data))
+        if not chunk:
+            raise ConnectionError("Peer closed the connection unexpectedly")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def read_peer_message(connection):
+    length = int.from_bytes(recv_exact(connection, 4), "big")
+    if length == 0:
+        return None, b""
+    message = recv_exact(connection, length)
+    return message[0], message[1:]
+
+
+def request_tracker_peers(torrent, peer_id):
+    info = torrent["info"]
+    info_hash = hashlib.sha1(encode_bencode(info)).digest()
+    response = requests.get(
+        torrent["announce"].decode(),
+        params={
+            "info_hash": info_hash,
+            "peer_id": peer_id,
+            "port": 6881,
+            "uploaded": 0,
+            "downloaded": 0,
+            "left": info["length"],
+            "compact": 1,
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    return decode_bencode(response.content)["peers"]
+
+
+def perform_handshake(connection, info_hash, peer_id):
+    handshake = b"\x13BitTorrent protocol" + b"\x00" * 8 + info_hash + peer_id
+    connection.sendall(handshake)
+    response = recv_exact(connection, 68)
+    if response[0] != 19 or response[1:20] != b"BitTorrent protocol":
+        raise ValueError("Invalid peer handshake")
+    if response[28:48] != info_hash:
+        raise ValueError("Peer handshake info hash does not match the torrent")
+    return response[48:68]
+
+
+def download_piece_from_peer(torrent, peer, peer_id, piece_index):
+    info = torrent["info"]
+    piece_length = info["piece length"]
+    piece_hashes = info["pieces"]
+    piece_count = len(piece_hashes) // 20
+    if piece_index < 0 or piece_index >= piece_count:
+        raise ValueError("Piece index is out of range")
+
+    piece_size = min(piece_length, info["length"] - piece_index * piece_length)
+    expected_hash = piece_hashes[piece_index * 20:(piece_index + 1) * 20]
+    info_hash = hashlib.sha1(encode_bencode(info)).digest()
+    host = ".".join(str(byte) for byte in peer[:4])
+    port = int.from_bytes(peer[4:6], "big")
+
+    with socket.create_connection((host, port), timeout=30) as connection:
+        perform_handshake(connection, info_hash, peer_id)
+        while True:
+            message_id, _ = read_peer_message(connection)
+            if message_id == 5:
+                break
+
+        connection.sendall(b"\x00\x00\x00\x01\x02")
+        while True:
+            message_id, _ = read_peer_message(connection)
+            if message_id == 1:
+                break
+
+        blocks = []
+        for begin in range(0, piece_size, 16 * 1024):
+            block_length = min(16 * 1024, piece_size - begin)
+            request = (
+                b"\x00\x00\x00\x0d\x06"
+                + piece_index.to_bytes(4, "big")
+                + begin.to_bytes(4, "big")
+                + block_length.to_bytes(4, "big")
+            )
+            connection.sendall(request)
+            while True:
+                message_id, payload = read_peer_message(connection)
+                if message_id != 7 or len(payload) < 8:
+                    continue
+                received_index = int.from_bytes(payload[:4], "big")
+                received_begin = int.from_bytes(payload[4:8], "big")
+                block = payload[8:]
+                if received_index == piece_index and received_begin == begin:
+                    if len(block) != block_length:
+                        raise ValueError("Peer returned a block with an invalid length")
+                    blocks.append(block)
+                    break
+
+    piece = b"".join(blocks)
+    if hashlib.sha1(piece).digest() != expected_hash:
+        raise ValueError("Downloaded piece failed SHA-1 verification")
+    return piece
+
+
 def main():
     command = sys.argv[1]
 
@@ -104,23 +209,7 @@ def main():
     elif command == "peers":
         with open(sys.argv[2], "rb") as torrent_file:
             torrent = decode_bencode(torrent_file.read())
-        info = torrent["info"]
-        info_hash = hashlib.sha1(encode_bencode(info)).digest()
-        response = requests.get(
-            torrent["announce"].decode(),
-            params={
-                "info_hash": info_hash,
-                "peer_id": b"-PC0001-123456789012",
-                "port": 6881,
-                "uploaded": 0,
-                "downloaded": 0,
-                "left": info["length"],
-                "compact": 1,
-            },
-            timeout=30,
-        )
-        response.raise_for_status()
-        peers = decode_bencode(response.content)["peers"]
+        peers = request_tracker_peers(torrent, os.urandom(20))
         for offset in range(0, len(peers), 6):
             peer = peers[offset:offset + 6]
             ip = ".".join(str(byte) for byte in peer[:4])
@@ -131,20 +220,25 @@ def main():
             torrent = decode_bencode(torrent_file.read())
         info_hash = hashlib.sha1(encode_bencode(torrent["info"])).digest()
         host, port = sys.argv[3].rsplit(":", 1)
-        handshake = b"\x13BitTorrent protocol" + b"\x00" * 8 + info_hash + os.urandom(20)
+        peer_id = os.urandom(20)
         with socket.create_connection((host, int(port)), timeout=30) as peer_socket:
-            peer_socket.sendall(handshake)
-            response = bytearray()
-            while len(response) < 68:
-                chunk = peer_socket.recv(68 - len(response))
-                if not chunk:
-                    raise ConnectionError("Peer closed before completing the handshake")
-                response.extend(chunk)
-        if response[0] != 19 or response[1:20] != b"BitTorrent protocol":
-            raise ValueError("Invalid peer handshake")
-        if response[28:48] != info_hash:
-            raise ValueError("Peer handshake info hash does not match the torrent")
-        print(f"Peer ID: {response[48:68].hex()}")
+            remote_peer_id = perform_handshake(peer_socket, info_hash, peer_id)
+        print(f"Peer ID: {remote_peer_id.hex()}")
+    elif command == "download_piece":
+        if sys.argv[2] != "-o":
+            raise ValueError("Expected -o <output_path>")
+        output_path = sys.argv[3]
+        with open(sys.argv[4], "rb") as torrent_file:
+            torrent = decode_bencode(torrent_file.read())
+        piece_index = int(sys.argv[5])
+        peer_id = os.urandom(20)
+        peers = request_tracker_peers(torrent, peer_id)
+        if not peers:
+            raise ValueError("Tracker returned no peers")
+        piece = download_piece_from_peer(torrent, peers[:6], peer_id, piece_index)
+        with open(output_path, "wb") as piece_file:
+            piece_file.write(piece)
+        print(f"Piece {piece_index} downloaded to {output_path}")
     else:
         raise NotImplementedError(f"Unknown command {command}")
 
